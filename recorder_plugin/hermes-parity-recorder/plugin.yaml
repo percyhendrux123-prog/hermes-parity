@@ -1,7 +1,7 @@
 name: hermes-parity-recorder
 version: 0.1.0
 description: "Observer-only checkpoint recorder for hermes-parity. Writes content-free JSONL checkpoints (hashes, lengths, key-path shapes) for API requests, responses and tool calls. Never changes agent behavior; every hook fails open."
-author: "Axiom (deployaxiom.com)"
+author: Deploy Axiom
 license: MIT
 provides_hooks:
   - pre_api_request
