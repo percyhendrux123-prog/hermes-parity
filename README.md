@@ -4,10 +4,10 @@ Before you update Hermes Agent, this tool shows what changes in how the agent **
 just whether the test suite passes.
 
 It runs the same conversation through the OLD Hermes tree and the NEW one, feeds both the exact
-same model replies, and compares what each version built and did, step by step. It never stores
-or prints the text of the conversation. It keeps only hashes, lengths and where the bytes first
-differ, and it groups the differences by "fingerprint" so one bug shows up as one row instead of
-hundreds.
+same model replies, and compares what each version built and did, step by step. Its reports and
+run folder never hold the text of the conversation. They keep hashes, lengths, key and tool names
+and where the bytes first differ. Differences are grouped by "fingerprint" so one bug shows up as
+one row instead of hundreds.
 
 The method is Anthropic's, from their write-up on moving the Messages API from Python to Rust:
 run the model once, replay its output to both versions, compare at checkpoints, keep difference
@@ -28,9 +28,11 @@ answers of two *models*. This tool compares two *Hermes versions*, and it is not
   request each tree builds as the turn goes on, which tools get dispatched and in what order, the
   arguments as Hermes passed them on, each tool's status and result as Hermes saw it, and the
   final message shape (role sequence, tool calls, completion).
-- **No side effects, no cost.** The model is a local scripted server on 127.0.0.1 that replays
-  recorded replies. Every tool handler is swapped for a stub that returns the recorded result. All
-  other sockets are refused. Each run gets a fresh HOME and HERMES_HOME in a scratch dir.
+- **Stubbed tools, no model cost.** The model is a local scripted server on 127.0.0.1 that replays
+  recorded replies. Every registered tool handler is swapped for a stub that returns the recorded
+  result, and the run stops if one can't be swapped. Connections, sends and name lookups to anything
+  but loopback through Python's sockets are refused in the driver process. Each run gets a fresh
+  HOME, HERMES_HOME and a minimal environment in a scratch dir. It is not a sandbox: see Known limits.
 
 ## What it does NOT prove
 
@@ -49,7 +51,14 @@ answers of two *models*. This tool compares two *Hermes versions*, and it is not
 
 ## How to use
 
-Stdlib Python 3.11+ only. Each Hermes tree needs its own Python env with that tree's
+Stdlib Python 3.11+ only. There is nothing to install:
+
+```sh
+git clone https://github.com/percyhendrux123-prog/hermes-parity && cd hermes-parity
+bin/hermes-parity --help
+```
+
+Each Hermes tree needs its own Python env with that tree's
 dependencies. The tree goes on PYTHONPATH and is never installed into or edited:
 
 ```sh
@@ -64,6 +73,11 @@ bin/hermes-parity report runs/my-run                       # markdown table + re
 bin/hermes-parity report runs/my-run --write-baseline base.json
 bin/hermes-parity report runs/next  --baseline base.json   # flags fingerprints not seen before
 ```
+
+`run` and `report` exit 0 when every run finished, 1 when any run failed (timeout, driver error, no
+model request, or a recorder that wrote nothing), and `run` exits 2 when there is nothing to run (no
+scenarios, unknown mode). Differences by themselves don't change the exit code. Each run is limited
+to 600 seconds.
 
 A run dir holds `run.json` (trees, SHAs, per-run status), `checkpoints/*.jsonl`, `diffs.jsonl`,
 `report.md` and `report.json`. None of them contain conversation text.
@@ -94,8 +108,9 @@ and both belong to the owner:
 - `PARITY_SINK=<loopback url>` is set by the harness. It lets the recorder hand raw piece bytes to
   the harness's memory so the harness can find the first differing byte. Non-loopback URLs are refused.
 
-`hermes-parity record install --home <HERMES_HOME>` copies it into a home. It refuses the live
-`~/.hermes` unless you pass `--i-mean-it`. `hermes plugins validate` passes on both v0.23.3 and v0.23.4.
+`hermes-parity record install --home <HERMES_HOME>` copies it into a home. It refuses `~/.hermes`,
+its profiles and the folder `HERMES_HOME` names unless you pass `--i-mean-it`.
+`hermes plugins validate recorder_plugin/hermes-parity-recorder` passes on Hermes 1.1.1.
 
 ## How the comparison works
 
@@ -130,24 +145,31 @@ python3 -m unittest discover -s tests -v
   recorder's own checkpoint files.
 - Decision parity. A tree that refuses one tool must show the dispatch as a missing step in Mode B
   only.
+- Published results. Everything in the Results section that can be recomputed is recomputed from the
+  files under `results/`.
+- Failure paths. Timeouts, crashes, a full disk, missing scenarios, a silent recorder, the network
+  guard, the stubs and the live-home refusal.
 - Opt-in, real tree: `PARITY_REAL_OLD_TREE=<tree> PARITY_REAL_OLD_PYTHON=<python>` seeds the same
   three changes into a copy of real Hermes (`scripts/seed_real_tree.py`) and expects three fingerprints.
 
 ## Results
 
 - `results/2026-11-25-v0.23.3-vs-v0.23.4/`: OLD `caafe5389ae5` (v0.23.3) vs NEW `8fc037444731`
-  (v0.23.4), Modes A and B, the four synthetic scenarios. **Zero differences.** The project's own
-  committed prompt snapshot (`tests/fixtures/prompt_surface/`) is also byte-identical between the
-  two SHAs, which agrees with Mode A.
+  (v0.23.4), Modes A and B, the four synthetic scenarios. **Zero differences.** The version names
+  are Hermes' git tags; the result files record only the commit ids. Checked separately in the
+  Hermes repository (not part of these files): its own committed prompt snapshot
+  (`tests/fixtures/prompt_surface/`) is also identical between the two commits.
 - `results/2026-11-25-v0.23.3-vs-seeded-copy/`: OLD vs a copy of OLD with the three seeds. Exactly three
-  fingerprints, 12 records each, at byte offsets 368, 783 and 24. Each offset was checked by hand
-  against the real constants.
+  fingerprints, 12 records each, at byte offsets 368, 783 and 24. The offsets are the ones recorded
+  in `diffs.jsonl`: they can't be recomputed from the files, because raw bytes are never stored.
+  These results were produced by version 0.1.0.
 
 ## Known limits
 
 1. **Stubbed tools hide tool internals.** A change inside a tool handler is invisible, by design.
    Agent-level tools that Hermes runs inline (`todo`, `memory`, ...) skip the registry, so they are
-   not stubbed. The shipped scenarios do not call them, and scenarios should keep it that way.
+   not stubbed. Neither is a tool registered after the agent is built. The shipped scenarios do not
+   call any of these, and scenarios should keep it that way.
 2. **One transport.** Only chat-completions through the `custom` provider, streaming as Hermes
    chooses. Other provider paths are not covered.
 3. **Pinned environment.** Clock, tool availability (`check_fn` forced true), host-probe lines and
@@ -166,13 +188,27 @@ python3 -m unittest discover -s tests -v
    recorded reply. That is right for "same model output to both", but it does not model how a
    real model would react.
 8. **Per-run homes hold scenario text** (Hermes' own session state, the driver job file). They live
-   in the scratch dir and are deleted after each run unless `--keep-homes` is set.
+   in the scratch dir and are deleted after each run unless `--keep-homes` is set. A killed harness
+   process (`kill -9`, power loss) leaves the current one behind. Replay and scenario files are
+   written with your normal file permissions.
 9. **Trees are not fully untouched on disk.** No tracked file changes, and bytecode writes are off,
    but Hermes writes a git-ignored `.bytecode-fingerprint` at the tree root the first time it is
    imported. Delete it afterwards if the tree has to stay pristine.
 10. **Recorder replay file and sessions.** `PARITY_REPLAY_OUT` records whatever the session contains.
    Use it only on sessions whose contents you own. Never point it at client conversations.
+11. **Not a sandbox.** Both trees run their code with your user's rights. The network refusal covers
+   Python socket calls in the driver process only: not subprocesses, and not libraries that do their
+   own networking in C. Only compare trees you would be willing to run.
+12. **Local port.** The scripted model listens on 127.0.0.1 with no password while a run is going, so
+   another program on the same machine could post to it.
+13. **Recorder errors are swallowed.** A checkpoint that can't be written (a full disk, say) is lost
+   without a message. The harness fails a run only when the recorder wrote nothing at all; a partial
+   loss shows up as missing steps.
+14. **Baselines compare fingerprints.** A new difference of the same kind, piece and size bucket as a
+   known one reads as `seen`.
+15. **Windows is not tested.**
 
 ## License
 
-MIT (see `LICENSE`).
+MIT (see `LICENSE`). `spec/hermes-observer-hooks.md` is a copy of a page from the Hermes Agent
+documentation (MIT, Copyright (c) 2025 Nous Research).
