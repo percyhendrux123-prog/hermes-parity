@@ -4,6 +4,7 @@
 
 Fixed:
 
+- `scripts/seed_real_tree.py` finds the file tools where Hermes 1.x keeps them.
 - `--scratch` pointing at a folder that already had files in it no longer deletes that folder.
 - A scenario name can no longer point outside the scratch folder.
 - Per-run homes are removed after a timeout, a crash or Ctrl-C too.

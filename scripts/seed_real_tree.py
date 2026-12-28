@@ -6,7 +6,7 @@
 Copies the tree (without .git, website, apps, ui-tui, tests, node_modules) and injects the same
 three known differences as the unit-test fixture, at real code sites:
 
-1. key-order change in a tool schema   tools/file_tools.py   read_file: swap ``offset`` and ``limit``
+1. key-order change in a tool schema   tools/file_tools.py (tools/builtin/files/tool.py in 1.x)   read_file: swap ``offset`` and ``limit``
 2. stripped newline in a prompt section agent/prompt_builder.py TASK_COMPLETION_GUIDANCE line end
 3. missing tool description            tools/file_tools.py   search_files: drop ``description``
 
@@ -53,10 +53,11 @@ def _drop_search_description(text: str) -> str:
     return text.replace(m.group(0), m.group(1) + m.group(3))
 
 
+FILE_TOOLS = ("tools/file_tools.py", "tools/builtin/files/tool.py")  # moved in Hermes 1.x
 SEEDS = [
-    ("tools/file_tools.py", _swap_read_file_params),
-    ("agent/prompt_builder.py", _strip_guidance_newline),
-    ("tools/file_tools.py", _drop_search_description),
+    (FILE_TOOLS, _swap_read_file_params),
+    (("agent/prompt_builder.py",), _strip_guidance_newline),
+    (FILE_TOOLS, _drop_search_description),
 ]
 
 
@@ -65,7 +66,8 @@ def main(src: str, dest: str) -> int:
     if dest_p.exists():
         shutil.rmtree(dest_p)
     shutil.copytree(src_p, dest_p, ignore=shutil.ignore_patterns(*EXCLUDE), symlinks=True)
-    for rel, fn in SEEDS:
+    for places, fn in SEEDS:
+        rel = next((r for r in places if (dest_p / r).is_file()), places[0])
         path = dest_p / rel
         before = path.read_text(encoding="utf-8")
         after = fn(before)
