@@ -5,12 +5,12 @@
 Fixed:
 
 - `scripts/seed_real_tree.py` finds the file tools where Hermes 1.x keeps them.
-- `--scratch` pointing at a folder that already had files in it no longer deletes that folder.
-- A scenario name can no longer point outside the scratch folder.
+- Every run gets a folder of its own, and only that folder is removed. Files already in `--scratch`, or in an installed recorder folder, stay.
+- A scenario name can no longer point outside the scratch folder, and one over 200 bytes is an input error.
 - Per-run homes are removed after a timeout, a crash or Ctrl-C too.
-- A run that compared nothing (no scenarios, an unknown mode, no model request, a silent recorder, a timeout) now fails and says so, instead of reading as "no differences".
+- A run that compared nothing (no scenarios, an unknown mode, no model request, a silent recorder, too few recorded replies, a timeout) now fails and says so, instead of reading as "no differences".
 - A half-finished run no longer leaves an earlier `run.json` to be reported.
-- The driver stops when it cannot stub a tool handler, and refuses non-loopback `connect`, `sendto` and name lookups made through Python sockets, not only the two helper functions.
+- The driver stops when it cannot stub a tool handler, and refuses `connect` and `sendto` to anything but 127.0.0.1 and ::1, and name lookups, made through Python sockets, not only the two helper functions.
 - The recorder no longer sends raw text through an `http_proxy`.
 - `record install` refuses profiles, `HERMES_HOME` and other spellings of the live home.
 - A baseline file written as a plain list loads.

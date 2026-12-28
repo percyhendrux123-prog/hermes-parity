@@ -6,7 +6,7 @@ The harness writes job.json: the scenario, the loopback base_url of the scripted
 URL and the output path. This script:
 
 1. pins what varies by machine/clock (same pins as the tree's own scripts/ci/prompt_surface.py),
-   and refuses non-loopback connections, sends and name lookups made through Python's socket
+   and refuses connections and sends (other than to 127.0.0.1 or ::1) and name lookups made through Python's socket
    module in this process;
 2. replaces EVERY registered tool handler with a stub that returns the scenario's recorded result
    (or a fixed "no recorded result" error), so nothing with side effects can run;
@@ -34,7 +34,7 @@ from pathlib import Path
 FIXED_NOW = datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 SESSION_ID = FIXED_NOW.strftime("%Y%m%d_%H%M%S") + "_hermes_parity"
 SCHEMA = "hermes-parity.checkpoint.v1"
-_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+_LOOPBACK = {"127.0.0.1", "::1"}
 
 
 def _canonical(obj) -> bytes:
@@ -51,11 +51,14 @@ def _loopback_only(event: str, args: tuple) -> None:
     """Audit hook: raising here stops the socket call, whichever library made it."""
     if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
         sock, address = args
-        if sock.family not in (socket.AF_INET, socket.AF_INET6) or address is None:
+        if address is None:  # an already connected pair, such as asyncio's own
             return
-        host = address[0]
+        # By number only: a name could lead anywhere. Other families (a Unix socket) reach local services.
+        host = address[0] if sock.family in (socket.AF_INET, socket.AF_INET6) else "not-an-ip-socket"
     elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
         host = args[0]
+        if host in ("localhost", b"localhost"):  # looking it up is fine; the connect sees the number
+            return
     else:
         return
     if isinstance(host, bytes):

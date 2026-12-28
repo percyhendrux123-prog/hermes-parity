@@ -43,9 +43,10 @@ def _record_install(args) -> int:
         print("refusing to touch a live Hermes home; pass --i-mean-it to install there", file=sys.stderr)
         return 2
     dest = home / "plugins" / harness.PLUGIN_DIR.name
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(harness.PLUGIN_DIR, dest, ignore=shutil.ignore_patterns("__pycache__"))
+    if dest.is_symlink():
+        print(f"refusing: {dest} is a link to another folder", file=sys.stderr)
+        return 2
+    shutil.copytree(harness.PLUGIN_DIR, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     print(f"installed {dest}")
     print(f"enable it: add '{harness.PLUGIN_DIR.name}' to plugins.enabled in {home / 'config.yaml'}")
     print("set PARITY_REPLAY_OUT=<owner file> to also record replies for replay (raw text, keep it private)")

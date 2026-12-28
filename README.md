@@ -30,8 +30,9 @@ answers of two *models*. This tool compares two *Hermes versions*, and it is not
   final message shape (role sequence, tool calls, completion).
 - **Stubbed tools, no model cost.** The model is a local scripted server on 127.0.0.1 that replays
   recorded replies. Every registered tool handler is swapped for a stub that returns the recorded
-  result, and the run stops if one can't be swapped. Connections, sends and name lookups to anything
-  but loopback through Python's sockets are refused in the driver process. Each run gets a fresh
+  result, and the run stops if one can't be swapped. In the driver process, connections and sends through
+  Python's sockets go to 127.0.0.1 or ::1 only (Unix sockets are refused too), and only `localhost` can
+  be looked up. Each run gets a fresh
   HOME, HERMES_HOME and a minimal environment in a scratch dir. It is not a sandbox: see Known limits.
 
 ## What it does NOT prove
@@ -75,7 +76,7 @@ bin/hermes-parity report runs/next  --baseline base.json   # flags fingerprints 
 ```
 
 `run` and `report` exit 0 when every run finished, 1 when any run failed (timeout, driver error, no
-model request, or a recorder that wrote nothing), and `run` exits 2 when there is nothing to run (no
+model request, a scenario with too few recorded replies in Mode B, or a recorder that wrote nothing), and `run` exits 2 when there is nothing to run (no
 scenarios, unknown mode). Differences by themselves don't change the exit code. Each run is limited
 to 600 seconds.
 

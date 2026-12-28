@@ -74,6 +74,36 @@ class ScratchTests(TmpCase):
             with self.assertRaises(ValueError, msg=repr(bad)):
                 harness.load_scenarios(scen)
 
+    def test_a_folder_that_was_there_before_the_run_is_never_deleted(self):
+        scratch = self.tmp / "mine"
+        kept = [scratch / f"s1_search_then_read.{mode}.{label}" for mode in "AB" for label in ("old", "new")]
+        for folder in kept:
+            folder.mkdir(parents=True)
+            (folder / "keep.txt").write_text("keep")
+        rc, out = self.cli_run(FAKE, "--scratch", str(scratch))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([(f / "keep.txt").read_text() for f in kept], ["keep"] * 4)
+        self.assertEqual(sorted(scratch.iterdir()), sorted(kept))
+
+    def test_two_runs_can_share_a_scratch_dir(self):
+        sc = harness.load_scenarios(SEEDED)[0]
+        seen = []
+        real = harness._run_in
+        with mock.patch.object(harness, "_run_in", side_effect=lambda base, *a: seen.append(base) or real(base, *a)):
+            for _ in range(2):
+                harness.run_one(FAKE, sys.executable, sc, "B", self.tmp / "homes", "old", keep_home=True)
+        self.assertEqual(len(set(seen)), 2)
+        self.assertTrue(all((b / "driver.jsonl").exists() for b in seen))
+
+    def test_a_very_long_scenario_name_is_an_input_error(self):
+        scen = self.tmp / "scen"
+        shutil.copytree(SEEDED, scen)
+        setup = next(scen.iterdir()) / "scenario.json"
+        for name, code in (("x" * 30_000, 2), ("x" * 201, 2), ("é" * 100, 0)):
+            setup.write_text(json.dumps({**json.loads(setup.read_text()), "name": name}))
+            rc, out = self.cli_run(FAKE, scenarios=scen)
+            self.assertEqual(rc, code, out[-300:])
+
     def test_a_timeout_is_a_failed_run_and_leaves_no_home(self):
         slow = self.tree("slow", "        api_calls = 0\n", "        api_calls = 0\n        __import__('time').sleep(60)\n")
         sc = harness.load_scenarios(SEEDED)[0]
@@ -98,6 +128,18 @@ class ScratchTests(TmpCase):
 
 
 class NeverAFalsePassTests(TmpCase):
+    def test_a_replay_with_too_few_replies_is_not_a_clean_comparison(self):
+        scen = self.tmp / "scen"
+        shutil.copytree(SEEDED, scen)
+        replay = next(scen.iterdir()) / "replay.jsonl"
+        lines = replay.read_text().splitlines(keepends=True)
+        for kept, code in ((lines, 0), (lines[:-1], 1), (lines[:1], 1)):
+            replay.write_text("".join(kept))
+            rc, out = self.cli_run(FAKE, scenarios=scen)
+            self.assertEqual(rc, code, out)
+            self.assertEqual("Not a clean comparison" in out, bool(code), out)
+            self.assertEqual("replies-exhausted" in out, bool(code), out)
+
     def test_no_scenarios_is_an_error(self):
         empty = self.tmp / "empty"
         empty.mkdir()
@@ -192,6 +234,10 @@ def udp():
     socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("192.0.2.1", 9))
 def helper():
     socket.create_connection(("192.0.2.1", 9), timeout=0.2)
+def by_label():
+    socket.socket().connect(("localhost", 9))
+def unix():
+    socket.socket(socket.AF_UNIX).connect("/nonexistent.sock")
 def name():
     socket.getaddrinfo("example.invalid", 80)
 def byname():
@@ -202,13 +248,15 @@ def aio():
         await asyncio.wait_for(asyncio.open_connection("192.0.2.1", 9), 0.2)
     asyncio.run(go())
 out = {}
-for fn in (tcp, tcp_ex, udp, helper, name, byname, aio):
+for fn in (tcp, tcp_ex, udp, helper, by_label, unix, name, byname, aio):
     try:
         fn(); out[fn.__name__] = "allowed"
     except BaseException as exc:
         out[fn.__name__] = "refused" if "network disabled" in str(exc) else type(exc).__name__
 srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen()
 socket.create_connection(srv.getsockname(), timeout=2).close()
+socket.create_connection(("localhost", srv.getsockname()[1]), timeout=2).close()
+a, b = socket.socketpair(); a.sendall(b"x"); a.sendmsg([b"x"])
 out["loopback"] = "ok"
 print(json.dumps(out))
 """
@@ -286,6 +334,18 @@ class RecordInstallTests(TmpCase):
             self.assertEqual(self.install(other_case), 2)
         self.assertFalse((live / "plugins").exists())
         self.assertFalse((custom / "plugins").exists())
+
+    def test_installing_again_deletes_nothing(self):
+        dest = self.tmp / "scratch-home" / "plugins" / harness.PLUGIN_DIR.name
+        self.assertEqual(self.install(self.tmp / "scratch-home"), 0)
+        (dest / "mine.txt").write_text("keep")
+        (dest / "plugin.yaml").write_text("old")
+        self.assertEqual(self.install(self.tmp / "scratch-home"), 0)
+        self.assertEqual((dest / "mine.txt").read_text(), "keep")
+        self.assertEqual((dest / "plugin.yaml").read_text(), (harness.PLUGIN_DIR / "plugin.yaml").read_text())
+        shutil.move(dest, self.tmp / "elsewhere")
+        dest.symlink_to(self.tmp / "elsewhere")
+        self.assertEqual(self.install(self.tmp / "scratch-home"), 2)
 
     def test_another_home_and_the_override_still_work(self):
         self.assertEqual(self.install(self.tmp / "scratch-home"), 0)
