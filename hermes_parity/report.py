@@ -18,12 +18,22 @@ def build(run_dir: Path, baseline: Path | None = None) -> dict:
             "baseline": str(baseline) if baseline else None}
 
 
+def failed_runs(meta: dict) -> list[dict]:
+    return [r for r in meta["runs"] if r["old_status"] != "ok" or r["new_status"] != "ok"]
+
+
 def markdown(rep: dict) -> str:
     m = rep["meta"]
     lines = [
         "# hermes-parity report", "",
         f"OLD `{m['old']['sha']}` vs NEW `{m['new']['sha']}`; modes {', '.join(m['modes'])}.",
         f"{rep['total_diffs']} difference records in {rep['fingerprints']} fingerprints.", "",
+    ]
+    bad = failed_runs(m)
+    if bad:
+        lines += [f"**Not a clean comparison:** {len(bad)} of {len(m['runs'])} runs failed, so an empty "
+                  "table below proves nothing.", ""]
+    lines += [
         "## Runs", "",
         "| scenario | mode | old | new | steps old/new | API requests old/new | diffs |",
         "|---|---|---|---|---|---|---|",
@@ -37,7 +47,7 @@ def markdown(rep: dict) -> str:
         lines += ["", "Driver notes: " + "; ".join(f"`{n}`" for n in notes)]
     lines += ["", "## Fingerprints", ""]
     if not rep["groups"]:
-        lines.append("No differences.")
+        lines.append("No difference records; see the failed runs above." if bad else "No differences.")
     else:
         lines += ["| fingerprint | count | kind | piece | offset | length delta | modes | scenarios | new kind | summary |",
                   "|---|---|---|---|---|---|---|---|---|---|"]

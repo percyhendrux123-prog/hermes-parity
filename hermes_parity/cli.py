@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -19,11 +20,27 @@ from pathlib import Path
 from . import harness, report
 
 
+def _same_dir(a: Path, b: Path) -> bool:
+    """Same folder, whatever the spelling: symlinks, and letter case on a case-insensitive disk."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return a.resolve() == b.resolve()
+
+
+def _is_live_home(home: Path) -> bool:
+    """~/.hermes, any profile under it, or the folder HERMES_HOME names."""
+    root = Path.home() / ".hermes"
+    if _same_dir(home, root) or _same_dir(home.parent, root / "profiles"):
+        return True
+    env = os.environ.get("HERMES_HOME")
+    return bool(env) and _same_dir(home, Path(env).expanduser())
+
+
 def _record_install(args) -> int:
     home = Path(args.home).expanduser().resolve()
-    live = (Path.home() / ".hermes").resolve()
-    if home == live and not args.i_mean_it:
-        print("refusing to touch the live ~/.hermes; pass --i-mean-it to install there", file=sys.stderr)
+    if _is_live_home(home) and not args.i_mean_it:
+        print("refusing to touch a live Hermes home; pass --i-mean-it to install there", file=sys.stderr)
         return 2
     dest = home / "plugins" / harness.PLUGIN_DIR.name
     if dest.exists():
@@ -48,15 +65,21 @@ def _record_scenario(args) -> int:
 
 def _run(args) -> int:
     scratch = Path(args.scratch) if args.scratch else Path(tempfile.mkdtemp(prefix="hermes-parity-"))
-    meta = harness.run(Path(args.old), Path(args.new), Path(args.scenarios), Path(args.out),
-                       old_python=args.old_python, new_python=args.new_python,
-                       modes=tuple(m.strip().upper() for m in args.modes.split(",") if m.strip()),
-                       scratch=scratch, keep_homes=args.keep_homes,
-                       log=lambda s: print(s, file=sys.stderr))
+    try:
+        meta = harness.run(Path(args.old), Path(args.new), Path(args.scenarios), Path(args.out),
+                           old_python=args.old_python, new_python=args.new_python,
+                           modes=tuple(m.strip().upper() for m in args.modes.split(",") if m.strip()),
+                           scratch=scratch, keep_homes=args.keep_homes,
+                           log=lambda s: print(s, file=sys.stderr))
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        if not args.scratch and not args.keep_homes and scratch.is_dir() and not any(scratch.iterdir()):
+            scratch.rmdir()
     out = report.write(Path(args.out), Path(args.baseline) if args.baseline else None)
     print(out["markdown"])
-    bad = [r for r in meta["runs"] if r["old_status"] != "ok" or r["new_status"] != "ok"]
-    return 1 if bad else 0
+    return 1 if report.failed_runs(meta) else 0
 
 
 def _report(args) -> int:
@@ -65,7 +88,7 @@ def _report(args) -> int:
         print(f"wrote {n} fingerprints to {args.write_baseline}", file=sys.stderr)
     out = report.write(Path(args.run_dir), Path(args.baseline) if args.baseline else None)
     print(out["markdown"])
-    return 0
+    return 1 if report.failed_runs(out["report"]["meta"]) else 0
 
 
 def main(argv: list[str] | None = None) -> int:
