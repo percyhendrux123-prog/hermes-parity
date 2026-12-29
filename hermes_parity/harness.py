@@ -3,7 +3,7 @@
 For each scenario and mode, each tree gets:
 
 * its own Python (the tree's env; the tree itself on PYTHONPATH, never installed into it);
-* a fresh HOME and HERMES_HOME under the scratch dir, with only the recorder plugin enabled;
+* a fresh HOME and HERMES_HOME in a folder made for that run under the scratch dir, with only the recorder plugin enabled;
 * a fresh loopback ScriptedModel replaying the scenario's replies (no network, no API cost);
 * stubbed tools (driver.py swaps every registry handler for a replay stub).
 
@@ -22,14 +22,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import checkpoint, differ
+from . import __version__, checkpoint, differ
 from .scripted_model import ScriptedModel
 
 PKG = Path(__file__).resolve().parent
@@ -37,6 +39,7 @@ REPO = PKG.parent
 PLUGIN_DIR = REPO / "recorder_plugin" / "hermes-parity-recorder"
 DRIVER = PKG / "driver.py"
 MODE_A_REPLY = [{"content": "ok"}]
+MAX_NAME = 200
 
 
 @dataclass
@@ -59,7 +62,13 @@ class Scenario:
              "reply": lambda i: replies.append({k: i.get(k) for k in ("content", "tool_calls", "finish_reason")}),
              "tool_result": lambda i: results.append({"tool": i["tool"], "result": i["result"]}),
              }[item["type"]](item)
-        return cls(setup.get("name", path.name), setup, users, replies, results)
+        # The name becomes part of a file name, so it must be a plain one of a sane length.
+        name = setup.get("name", path.name)
+        if not isinstance(name, str) or name in ("", ".", "..") or set(name) & {"/", "\\", "\0"}:
+            raise ValueError(f"scenario name must be a plain folder name: {path.name}/scenario.json")
+        if len(name.encode("utf-8", "replace")) > MAX_NAME:
+            raise ValueError(f"scenario name is longer than {MAX_NAME} bytes: {path.name}/scenario.json")
+        return cls(name, setup, users, replies, results)
 
     def driver_view(self, mode: str) -> dict:
         return {**{k: v for k, v in self.setup.items() if k != "name"}, "user_messages": self.user_messages,
@@ -95,8 +104,6 @@ def tree_sha(tree: Path) -> str:
 
 
 def _prepare_home(base: Path) -> tuple[Path, Path, Path]:
-    if base.exists():
-        shutil.rmtree(base)
     home = base / "home"
     hermes_home = home / ".hermes"
     (hermes_home / "plugins").mkdir(parents=True)
@@ -110,7 +117,19 @@ def _prepare_home(base: Path) -> tuple[Path, Path, Path]:
 
 def run_one(tree: Path, python: str, scenario: Scenario, mode: str, scratch: Path, label: str,
             keep_home: bool = False, timeout: int = 600, extra_env: dict | None = None) -> RunResult:
-    base = scratch / f"{scenario.name}.{mode}.{label}"
+    # A new folder every time, so the clean-up below can only ever remove what this run made.
+    scratch.mkdir(parents=True, exist_ok=True)
+    short = re.sub(r"[^A-Za-z0-9_-]", "_", scenario.name)[:40]
+    base = Path(tempfile.mkdtemp(prefix=f"{short}.{mode}.{label}.", dir=scratch))
+    try:
+        return _run_in(base, tree, python, scenario, mode, timeout, extra_env)
+    finally:  # also on a timeout, a crash or Ctrl-C: the home holds the scenario's text
+        if not keep_home:
+            shutil.rmtree(base, ignore_errors=True)
+
+
+def _run_in(base: Path, tree: Path, python: str, scenario: Scenario, mode: str, timeout: int,
+            extra_env: dict | None) -> RunResult:
     home, hermes_home, cwd = _prepare_home(base)
     replies = MODE_A_REPLY if mode == "A" else scenario.replies
     scrub = {str(home): "<HOME>", str(cwd): "<CWD>", str(base): "<RUN>",
@@ -127,13 +146,18 @@ def run_one(tree: Path, python: str, scenario: Scenario, mode: str, scratch: Pat
                "PARITY_SINK": sink, "PARITY_RECORDER_OUT": str(base / "hooks.jsonl"), **(extra_env or {})}
         # Driver stdout/stderr can echo tool args (Hermes' progress lines): they stay in the run home.
         with (base / "driver.stdout").open("w") as so, (base / "driver.stderr").open("w") as se:
-            proc = subprocess.run([python, str(DRIVER), str(base / "job.json")], env=env, cwd=str(cwd),
-                                  stdout=so, stderr=se, timeout=timeout, check=False)
+            try:
+                code = subprocess.run([python, str(DRIVER), str(base / "job.json")], env=env, cwd=str(cwd),
+                                      stdout=so, stderr=se, timeout=timeout, check=False).returncode
+            except subprocess.TimeoutExpired:
+                code = None
         cap = sm.capture
     status = "ok"
     notes: list[str] = []
-    if proc.returncode != 0:
-        status = f"driver-exit-{proc.returncode}"
+    if code is None:
+        status = "timeout"
+    elif code != 0:
+        status = f"driver-exit-{code}"
         for line in (base / "driver.stderr").read_text(errors="replace").splitlines():
             if line.startswith('{"driver_error"'):
                 notes.append(line)
@@ -144,14 +168,19 @@ def run_one(tree: Path, python: str, scenario: Scenario, mode: str, scratch: Pat
     wire = [{"schema": checkpoint.SCHEMA, **r} for r in cap.api_requests]
     hooks = checkpoint.read(base / "hooks.jsonl")
     final = checkpoint.read(base / "driver.jsonl")
+    # "ok" with nothing to compare would read as "no differences".
+    if status == "ok" and not cap.api_requests:
+        status = "no-request"
+    elif status == "ok" and not hooks:
+        status = "recorder-silent"
+    # The scenario ran out of recorded replies: what followed answers made-up empty ones.
+    elif status == "ok" and mode == "B" and cap.exhausted:
+        status = "replies-exhausted"
     records = wire + hooks + final
     if mode == "A":
         records = [r for r in wire if r["step"] == 0 and r["turn"] == 0]
-    result = RunResult(records, dict(cap.raw), status, round(time.time() - started, 2), notes,
-                       len(cap.api_requests), cap.exhausted)
-    if not keep_home:
-        shutil.rmtree(base, ignore_errors=True)
-    return result
+    return RunResult(records, dict(cap.raw), status, round(time.time() - started, 2), notes,
+                     len(cap.api_requests), cap.exhausted)
 
 
 def load_scenarios(scen_dir: Path) -> list[Scenario]:
@@ -163,12 +192,19 @@ def run(old: Path, new: Path, scen_dir: Path, out: Path, *, old_python: str | No
         keep_homes: bool = False, log=print) -> dict:
     old, new, out = old.resolve(), new.resolve(), out.resolve()
     scratch = (scratch or out / "_homes").resolve()
+    if not modes or set(modes) - {"A", "B"}:
+        raise ValueError("modes must be A, B or A,B")
+    scenarios = load_scenarios(scen_dir)
+    if not scenarios:
+        raise ValueError(f"no scenario.json found in any folder under {scen_dir}")
+    made_scratch = not scratch.exists()
     out.mkdir(parents=True, exist_ok=True)
+    (out / "run.json").unlink(missing_ok=True)  # a run that dies half way must not report an older one
     py_old, py_new = tree_python(old, old_python), tree_python(new, new_python)
-    meta = {"tool": "hermes-parity", "version": "0.1.0", "old": {"tree": old.name, "sha": tree_sha(old)},
+    meta = {"tool": "hermes-parity", "version": __version__, "old": {"tree": old.name, "sha": tree_sha(old)},
             "new": {"tree": new.name, "sha": tree_sha(new)}, "modes": list(modes), "runs": []}
     all_diffs: list[dict] = []
-    for sc in load_scenarios(scen_dir):
+    for sc in scenarios:
         for mode in modes:
             res = {}
             for label, tree, py in (("old", old, py_old), ("new", new, py_new)):
@@ -191,6 +227,11 @@ def run(old: Path, new: Path, scen_dir: Path, out: Path, *, old_python: str | No
         for d in all_diffs:
             fh.write(json.dumps(d, sort_keys=True) + "\n")
     (out / "run.json").write_text(json.dumps(meta, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if not keep_homes:
-        shutil.rmtree(scratch, ignore_errors=True)
+    # Each run already removed its own home. The scratch dir may hold other things, so it is only
+    # removed when this run made it and it is empty.
+    if made_scratch and not keep_homes:
+        try:
+            scratch.rmdir()
+        except OSError:
+            pass
     return meta

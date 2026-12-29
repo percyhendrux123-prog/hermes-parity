@@ -6,7 +6,8 @@ The harness writes job.json: the scenario, the loopback base_url of the scripted
 URL and the output path. This script:
 
 1. pins what varies by machine/clock (same pins as the tree's own scripts/ci/prompt_surface.py),
-   and refuses every non-loopback socket, so no network call can leave the box;
+   and refuses connections and sends (other than to 127.0.0.1 or ::1) and name lookups made through Python's socket
+   module in this process;
 2. replaces EVERY registered tool handler with a stub that returns the scenario's recorded result
    (or a fixed "no recorded result" error), so nothing with side effects can run;
 3. builds a real ``AIAgent`` pointed at the scripted model and runs one conversation turn per
@@ -33,7 +34,7 @@ from pathlib import Path
 FIXED_NOW = datetime(2026, 1, 15, 12, 0, 0, tzinfo=timezone.utc)
 SESSION_ID = FIXED_NOW.strftime("%Y%m%d_%H%M%S") + "_hermes_parity"
 SCHEMA = "hermes-parity.checkpoint.v1"
-_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+_LOOPBACK = {"127.0.0.1", "::1"}
 
 
 def _canonical(obj) -> bytes:
@@ -46,22 +47,28 @@ def _digest(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()[:16]
 
 
+def _loopback_only(event: str, args: tuple) -> None:
+    """Audit hook: raising here stops the socket call, whichever library made it."""
+    if event in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        sock, address = args
+        if address is None:  # an already connected pair, such as asyncio's own
+            return
+        # By number only: a name could lead anywhere. Other families (a Unix socket) reach local services.
+        host = address[0] if sock.family in (socket.AF_INET, socket.AF_INET6) else "not-an-ip-socket"
+    elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"):
+        host = args[0][0] if event == "socket.getnameinfo" else args[0]
+        if host in ("localhost", b"localhost"):  # looking it up is fine; the connect sees the number
+            return
+    else:
+        return
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if host is not None and host not in _LOOPBACK:
+        raise OSError("hermes-parity: network disabled (loopback only)")
+
+
 def _pin_environment(notes: list[str]) -> None:
-    real_create = socket.create_connection
-    real_getaddrinfo = socket.getaddrinfo
-
-    def guarded_create(address, *a, **k):
-        if address[0] not in _LOOPBACK:
-            raise OSError("hermes-parity: network disabled (loopback only)")
-        return real_create(address, *a, **k)
-
-    def guarded_getaddrinfo(host, *a, **k):
-        if host not in _LOOPBACK:
-            raise OSError("hermes-parity: network disabled (loopback only)")
-        return real_getaddrinfo(host, *a, **k)
-
-    socket.create_connection = guarded_create  # type: ignore[assignment]
-    socket.getaddrinfo = guarded_getaddrinfo  # type: ignore[assignment]
+    sys.addaudithook(_loopback_only)
 
     def pin(desc: str, fn) -> None:
         try:
@@ -110,19 +117,16 @@ def _stub_tools(results: list[dict], notes: list[str]) -> None:
 
     table = getattr(registry, "_tools", None)
     if not isinstance(table, dict):
-        notes.append("stub-missing:registry._tools")
-        return
-    for name, entry in list(table.items()):
-        try:
-            table[name] = dataclasses.replace(entry, handler=make(name))
-        except Exception:  # noqa: BLE001
+        raise RuntimeError("hermes-parity: unknown tool registry, cannot stub its handlers")
+    for tools in (table, *(getattr(registry, "_scoped_tools", {}) or {}).values()):
+        for name, entry in list(tools.items()):
             try:
-                object.__setattr__(entry, "handler", make(name))
-            except Exception as exc:  # noqa: BLE001
-                notes.append(f"stub-failed:{name}:{type(exc).__name__}")
-    for scoped in (getattr(registry, "_scoped_tools", {}) or {}).values():
-        for name, entry in list(scoped.items()):
-            scoped[name] = dataclasses.replace(entry, handler=make(name))
+                tools[name] = dataclasses.replace(entry, handler=make(name))
+            except Exception:  # noqa: BLE001
+                try:
+                    object.__setattr__(entry, "handler", make(name))
+                except Exception as exc:  # noqa: BLE001 - running on would run the real handler
+                    raise RuntimeError("hermes-parity: a tool handler could not be stubbed") from exc
 
 
 def _post(url: str, obj: dict) -> None:

@@ -122,4 +122,4 @@ def load_baseline(path: Path | None) -> set[str] | None:
     if not path:
         return None
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    return set(data.get("fingerprints", data if isinstance(data, list) else []))
+    return set(data if isinstance(data, list) else data.get("fingerprints", []))

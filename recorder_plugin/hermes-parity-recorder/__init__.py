@@ -137,7 +137,8 @@ def _sink(kind: str, turn: int, step: int, raw: dict[str, bytes]) -> None:
     body = json.dumps({"kind": kind, "turn": turn, "step": step,
                        "raw": {k: v.decode("utf-8", "replace") for k, v in raw.items()}}).encode()
     req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
-    urllib.request.urlopen(req, timeout=5).read()  # noqa: S310 - loopback only, checked above
+    # No proxy: urllib would otherwise hand the raw text to whatever http_proxy names.
+    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=5).read()
 
 
 def _turn(turn_id: Any) -> int:
