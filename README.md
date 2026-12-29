@@ -31,8 +31,9 @@ answers of two *models*. This tool compares two *Hermes versions*, and it is not
 - **Stubbed tools, no model cost.** The model is a local scripted server on 127.0.0.1 that replays
   recorded replies. Every registered tool handler is swapped for a stub that returns the recorded
   result, and the run stops if one can't be swapped. In the driver process, connections and sends through
-  Python's sockets go to 127.0.0.1 or ::1 only (Unix sockets are refused too), and only `localhost` can
-  be looked up. Each run gets a fresh
+  Python's sockets go to 127.0.0.1 or ::1 only (Unix sockets are refused too), and the lookups
+  `getaddrinfo`, `gethostbyname`, `gethostbyaddr` and `getnameinfo` answer only for `localhost` and
+  those two numbers. Each run gets a fresh
   HOME, HERMES_HOME and a minimal environment in a scratch dir. It is not a sandbox: see Known limits.
 
 ## What it does NOT prove

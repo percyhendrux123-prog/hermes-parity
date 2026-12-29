@@ -55,8 +55,8 @@ def _loopback_only(event: str, args: tuple) -> None:
             return
         # By number only: a name could lead anywhere. Other families (a Unix socket) reach local services.
         host = address[0] if sock.family in (socket.AF_INET, socket.AF_INET6) else "not-an-ip-socket"
-    elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
-        host = args[0]
+    elif event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr", "socket.getnameinfo"):
+        host = args[0][0] if event == "socket.getnameinfo" else args[0]
         if host in ("localhost", b"localhost"):  # looking it up is fine; the connect sees the number
             return
     else:

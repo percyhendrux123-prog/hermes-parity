@@ -46,7 +46,18 @@ def _record_install(args) -> int:
     if dest.is_symlink():
         print(f"refusing: {dest} is a link to another folder", file=sys.stderr)
         return 2
-    shutil.copytree(harness.PLUGIN_DIR, dest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+    dest.mkdir(parents=True, exist_ok=True)
+    for src in sorted(p for p in harness.PLUGIN_DIR.iterdir() if p.is_file()):
+        # Beside its place first, then moved over it: a link under that name is replaced, not followed.
+        fd, part = tempfile.mkstemp(prefix=".part-", dir=dest)
+        try:
+            with os.fdopen(fd, "wb") as out:
+                out.write(src.read_bytes())
+            os.chmod(part, 0o644)
+            os.replace(part, dest / src.name)
+        except BaseException:
+            os.unlink(part)
+            raise
     print(f"installed {dest}")
     print(f"enable it: add '{harness.PLUGIN_DIR.name}' to plugins.enabled in {home / 'config.yaml'}")
     print("set PARITY_REPLAY_OUT=<owner file> to also record replies for replay (raw text, keep it private)")

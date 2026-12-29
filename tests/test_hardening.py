@@ -240,6 +240,8 @@ def unix():
     socket.socket(socket.AF_UNIX).connect("/nonexistent.sock")
 def name():
     socket.getaddrinfo("example.invalid", 80)
+def nameinfo():
+    socket.getnameinfo(("192.0.2.1", 80), socket.NI_NUMERICHOST | socket.NI_NUMERICSERV)
 def byname():
     socket.gethostbyname("example.invalid")
 def aio():
@@ -248,7 +250,7 @@ def aio():
         await asyncio.wait_for(asyncio.open_connection("192.0.2.1", 9), 0.2)
     asyncio.run(go())
 out = {}
-for fn in (tcp, tcp_ex, udp, helper, by_label, unix, name, byname, aio):
+for fn in (tcp, tcp_ex, udp, helper, by_label, unix, name, nameinfo, byname, aio):
     try:
         fn(); out[fn.__name__] = "allowed"
     except BaseException as exc:
@@ -256,6 +258,7 @@ for fn in (tcp, tcp_ex, udp, helper, by_label, unix, name, byname, aio):
 srv = socket.socket(); srv.bind(("127.0.0.1", 0)); srv.listen()
 socket.create_connection(srv.getsockname(), timeout=2).close()
 socket.create_connection(("localhost", srv.getsockname()[1]), timeout=2).close()
+socket.getnameinfo(("127.0.0.1", 80), socket.NI_NUMERICHOST | socket.NI_NUMERICSERV)
 a, b = socket.socketpair(); a.sendall(b"x"); a.sendmsg([b"x"])
 out["loopback"] = "ok"
 print(json.dumps(out))
@@ -343,6 +346,14 @@ class RecordInstallTests(TmpCase):
         self.assertEqual(self.install(self.tmp / "scratch-home"), 0)
         self.assertEqual((dest / "mine.txt").read_text(), "keep")
         self.assertEqual((dest / "plugin.yaml").read_text(), (harness.PLUGIN_DIR / "plugin.yaml").read_text())
+        outside = self.tmp / "outside.txt"
+        outside.write_text("keep")
+        (dest / "plugin.yaml").unlink()
+        (dest / "plugin.yaml").symlink_to(outside)
+        self.assertEqual(self.install(self.tmp / "scratch-home"), 0)
+        self.assertEqual(outside.read_text(), "keep")
+        self.assertFalse((dest / "plugin.yaml").is_symlink())
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), sorted(["mine.txt", *(p.name for p in harness.PLUGIN_DIR.iterdir() if p.is_file())]))
         shutil.move(dest, self.tmp / "elsewhere")
         dest.symlink_to(self.tmp / "elsewhere")
         self.assertEqual(self.install(self.tmp / "scratch-home"), 2)
